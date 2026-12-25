@@ -1,0 +1,1163 @@
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
+local Lighting = game:GetService("Lighting")
+
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+local camera = workspace.CurrentCamera
+
+-- ลบ UI เก่าทิ้งทั้งหมดก่อนสร้างใหม่ (กันซ้ำ)
+for _, oldName in ipairs({
+	"ModernCompactUI",
+	"SpeedCompactUI",
+	"SpeedJumpCompactUI",
+	"SpeedJumpFlyUI",
+	"MovementHubUI",
+	"MovementHubV2UI",
+}) do
+	local oldGui = playerGui:FindFirstChild(oldName)
+	if oldGui then
+		oldGui:Destroy()
+	end
+end
+
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "MovementHubV2UI"
+screenGui.ResetOnSpawn = false
+screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+screenGui.Parent = playerGui
+
+-- ฟังก์ชันลากย้าย (กันเผลอลากแล้วไปกดปุ่มซ้อน)
+local function makeDraggable(dragObject, targetFrame, onClickCallback)
+	local dragging = false
+	local moved = false
+	local dragInput, dragStart, startPos
+	local dragThreshold = 6
+
+	dragObject.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = true
+			moved = false
+			dragStart = input.Position
+			startPos = targetFrame.Position
+
+			input.Changed:Connect(function()
+				if input.UserInputState == Enum.UserInputState.End then
+					local wasMoved = moved
+					dragging = false
+					if not wasMoved and onClickCallback then
+						onClickCallback()
+					end
+				end
+			end)
+		end
+	end)
+
+	dragObject.InputChanged:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+			dragInput = input
+		end
+	end)
+
+	UserInputService.InputChanged:Connect(function(input)
+		if input == dragInput and dragging then
+			local delta = input.Position - dragStart
+			if delta.Magnitude > dragThreshold then
+				moved = true
+			end
+			targetFrame.Position = UDim2.new(
+				startPos.X.Scale,
+				startPos.X.Offset + delta.X,
+				startPos.Y.Scale,
+				startPos.Y.Offset + delta.Y
+			)
+		end
+	end)
+end
+
+-- ==================== 1. ปุ่มเปิด-ปิด UI หลัก ====================
+local launcherFrame = Instance.new("Frame")
+launcherFrame.Name = "LauncherFrame"
+launcherFrame.Size = UDim2.new(0, 102, 0, 36)
+launcherFrame.Position = UDim2.new(0, 12, 0.5, -18)
+launcherFrame.BackgroundColor3 = Color3.fromRGB(26, 29, 38)
+launcherFrame.BorderSizePixel = 0
+launcherFrame.Parent = screenGui
+
+local launcherCorner = Instance.new("UICorner")
+launcherCorner.CornerRadius = UDim.new(0, 10)
+launcherCorner.Parent = launcherFrame
+
+local launcherStroke = Instance.new("UIStroke")
+launcherStroke.Color = Color3.fromRGB(80, 130, 255)
+launcherStroke.Thickness = 1.5
+launcherStroke.Parent = launcherFrame
+
+local launcherBtn = Instance.new("TextButton")
+launcherBtn.Name = "LauncherButton"
+launcherBtn.Size = UDim2.new(1, 0, 1, 0)
+launcherBtn.BackgroundTransparency = 1
+launcherBtn.Text = "OPEN UI"
+launcherBtn.TextColor3 = Color3.fromRGB(235, 240, 255)
+launcherBtn.TextSize = 12
+launcherBtn.Font = Enum.Font.GothamBold
+launcherBtn.AutoButtonColor = false
+launcherBtn.Parent = launcherFrame
+
+-- ==================== 2. หน้าต่างแสดง FPS (แยกต่างหาก ลากย้ายได้) ====================
+local fpsFrame = Instance.new("Frame")
+fpsFrame.Name = "FpsHudFrame"
+fpsFrame.Size = UDim2.new(0, 104, 0, 34)
+fpsFrame.Position = UDim2.new(1, -118, 0, 14)
+fpsFrame.BackgroundColor3 = Color3.fromRGB(18, 20, 27)
+fpsFrame.BackgroundTransparency = 0.1
+fpsFrame.BorderSizePixel = 0
+fpsFrame.Visible = false
+fpsFrame.Parent = screenGui
+
+local fpsCorner = Instance.new("UICorner")
+fpsCorner.CornerRadius = UDim.new(0, 9)
+fpsCorner.Parent = fpsFrame
+
+local fpsStroke = Instance.new("UIStroke")
+fpsStroke.Color = Color3.fromRGB(70, 210, 140)
+fpsStroke.Thickness = 1.4
+fpsStroke.Parent = fpsFrame
+
+local fpsLabel = Instance.new("TextLabel")
+fpsLabel.Size = UDim2.new(1, -10, 1, 0)
+fpsLabel.Position = UDim2.new(0, 5, 0, 0)
+fpsLabel.BackgroundTransparency = 1
+fpsLabel.Text = "FPS: --"
+fpsLabel.TextColor3 = Color3.fromRGB(120, 245, 175)
+fpsLabel.TextSize = 13
+fpsLabel.Font = Enum.Font.GothamBold
+fpsLabel.Parent = fpsFrame
+
+makeDraggable(fpsLabel, fpsFrame)
+
+-- ==================== 3. ปุ่มบินขึ้น/ลง สำหรับมือถือ ====================
+local mobileFlyPad = Instance.new("Frame")
+mobileFlyPad.Name = "MobileFlyPad"
+mobileFlyPad.Size = UDim2.new(0, 62, 0, 124)
+mobileFlyPad.Position = UDim2.new(1, -76, 0.5, -62)
+mobileFlyPad.BackgroundTransparency = 1
+mobileFlyPad.Visible = false
+mobileFlyPad.Parent = screenGui
+
+local function createPadButton(text, yPos, color)
+	local btn = Instance.new("TextButton")
+	btn.Size = UDim2.new(1, 0, 0, 56)
+	btn.Position = UDim2.new(0, 0, 0, yPos)
+	btn.BackgroundColor3 = color
+	btn.BackgroundTransparency = 0.15
+	btn.Text = text
+	btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	btn.TextSize = 14
+	btn.Font = Enum.Font.GothamBold
+	btn.AutoButtonColor = false
+	btn.Parent = mobileFlyPad
+
+	local corner = Instance.new("UICorner")
+	corner.CornerRadius = UDim.new(0, 12)
+	corner.Parent = btn
+
+	local stroke = Instance.new("UIStroke")
+	stroke.Color = Color3.fromRGB(255, 255, 255)
+	stroke.Transparency = 0.75
+	stroke.Thickness = 1
+	stroke.Parent = btn
+	return btn
+end
+
+local upBtn = createPadButton("UP", 0, Color3.fromRGB(48, 128, 240))
+local downBtn = createPadButton("DOWN", 68, Color3.fromRGB(215, 85, 95))
+
+local holdingUp = false
+local holdingDown = false
+
+upBtn.InputBegan:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
+		holdingUp = true
+	end
+end)
+upBtn.InputEnded:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
+		holdingUp = false
+	end
+end)
+
+downBtn.InputBegan:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
+		holdingDown = true
+	end
+end)
+downBtn.InputEnded:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
+		holdingDown = false
+	end
+end)
+
+makeDraggable(mobileFlyPad, mobileFlyPad)
+
+-- ==================== 4. หน้าต่างหลัก ====================
+local OPEN_SIZE = UDim2.new(0, 294, 0, 340)
+local CLOSED_SIZE = UDim2.new(0, 294, 0, 0)
+
+local mainFrame = Instance.new("Frame")
+mainFrame.Name = "MainFrame"
+mainFrame.Size = OPEN_SIZE
+mainFrame.Position = UDim2.new(0.5, -147, 0.5, -170)
+mainFrame.BackgroundColor3 = Color3.fromRGB(20, 22, 29)
+mainFrame.BorderSizePixel = 0
+mainFrame.ClipsDescendants = true
+mainFrame.Visible = true
+mainFrame.Parent = screenGui
+
+local mainCorner = Instance.new("UICorner")
+mainCorner.CornerRadius = UDim.new(0, 12)
+mainCorner.Parent = mainFrame
+
+local mainStroke = Instance.new("UIStroke")
+mainStroke.Color = Color3.fromRGB(58, 64, 82)
+mainStroke.Thickness = 1.5
+mainStroke.Parent = mainFrame
+
+local topBar = Instance.new("Frame")
+topBar.Name = "TopBar"
+topBar.Size = UDim2.new(1, 0, 0, 36)
+topBar.BackgroundColor3 = Color3.fromRGB(30, 34, 45)
+topBar.BorderSizePixel = 0
+topBar.Parent = mainFrame
+
+local topCorner = Instance.new("UICorner")
+topCorner.CornerRadius = UDim.new(0, 12)
+topCorner.Parent = topBar
+
+local topBarFix = Instance.new("Frame")
+topBarFix.Size = UDim2.new(1, 0, 0, 12)
+topBarFix.Position = UDim2.new(0, 0, 1, -12)
+topBarFix.BackgroundColor3 = Color3.fromRGB(30, 34, 45)
+topBarFix.BorderSizePixel = 0
+topBarFix.Parent = topBar
+
+local titleLabel = Instance.new("TextLabel")
+titleLabel.Size = UDim2.new(1, -46, 1, 0)
+titleLabel.Position = UDim2.new(0, 12, 0, 0)
+titleLabel.BackgroundTransparency = 1
+titleLabel.Text = "MOBILE HUB V2"
+titleLabel.TextColor3 = Color3.fromRGB(235, 240, 255)
+titleLabel.TextSize = 12
+titleLabel.Font = Enum.Font.GothamBold
+titleLabel.TextXAlignment = Enum.TextXAlignment.Left
+titleLabel.Parent = topBar
+
+local closeBtn = Instance.new("TextButton")
+closeBtn.Size = UDim2.new(0, 26, 0, 26)
+closeBtn.Position = UDim2.new(1, -31, 0.5, -13)
+closeBtn.BackgroundColor3 = Color3.fromRGB(52, 36, 42)
+closeBtn.Text = "×"
+closeBtn.TextColor3 = Color3.fromRGB(255, 115, 115)
+closeBtn.TextSize = 18
+closeBtn.Font = Enum.Font.GothamBold
+closeBtn.Parent = topBar
+
+local closeCorner = Instance.new("UICorner")
+closeCorner.CornerRadius = UDim.new(0, 8)
+closeCorner.Parent = closeBtn
+
+makeDraggable(topBar, mainFrame)
+
+-- ==================== 5. พื้นที่เลื่อนขึ้น-ลง (หยุดสุดขอบอัตโนมัติ) ====================
+local scrollFrame = Instance.new("ScrollingFrame")
+scrollFrame.Name = "ContentScroll"
+scrollFrame.Size = UDim2.new(1, -14, 1, -46)
+scrollFrame.Position = UDim2.new(0, 7, 0, 42)
+scrollFrame.BackgroundTransparency = 1
+scrollFrame.BorderSizePixel = 0
+scrollFrame.ScrollBarThickness = 4
+scrollFrame.ScrollBarImageColor3 = Color3.fromRGB(95, 115, 165)
+scrollFrame.ElasticBehavior = Enum.ElasticBehavior.Never
+scrollFrame.ScrollingDirection = Enum.ScrollingDirection.Y
+scrollFrame.AutomaticCanvasSize = Enum.AutomaticSize.Y
+scrollFrame.CanvasSize = UDim2.new(0, 0, 0, 0)
+scrollFrame.Parent = mainFrame
+
+local listLayout = Instance.new("UIListLayout")
+listLayout.Padding = UDim.new(0, 9)
+listLayout.SortOrder = Enum.SortOrder.LayoutOrder
+listLayout.Parent = scrollFrame
+
+local pad = Instance.new("UIPadding")
+pad.PaddingRight = UDim.new(0, 6)
+pad.PaddingBottom = UDim.new(0, 8)
+pad.Parent = scrollFrame
+
+local MAX_VALUE = 10000
+
+local function createControlCard(titleText, defaultInputText, accentColor, onToggle, onReset, onCommit)
+	local card = Instance.new("Frame")
+	card.Size = UDim2.new(1, 0, 0, 116)
+	card.BackgroundColor3 = Color3.fromRGB(27, 30, 39)
+	card.BorderSizePixel = 0
+	card.Parent = scrollFrame
+
+	local corner = Instance.new("UICorner")
+	corner.CornerRadius = UDim.new(0, 10)
+	corner.Parent = card
+
+	local stroke = Instance.new("UIStroke")
+	stroke.Color = Color3.fromRGB(52, 58, 76)
+	stroke.Thickness = 1
+	stroke.Parent = card
+
+	local header = Instance.new("TextLabel")
+	header.Size = UDim2.new(1, -16, 0, 20)
+	header.Position = UDim2.new(0, 8, 0, 6)
+	header.BackgroundTransparency = 1
+	header.Text = titleText
+	header.TextColor3 = Color3.fromRGB(235, 240, 255)
+	header.TextSize = 12
+	header.Font = Enum.Font.GothamBold
+	header.TextXAlignment = Enum.TextXAlignment.Left
+	header.Parent = card
+
+	local status = Instance.new("TextLabel")
+	status.Size = UDim2.new(1, -16, 0, 16)
+	status.Position = UDim2.new(0, 8, 0, 24)
+	status.BackgroundTransparency = 1
+	status.Text = "สถานะ: ปิด"
+	status.TextColor3 = Color3.fromRGB(165, 175, 198)
+	status.TextSize = 10
+	status.Font = Enum.Font.Gotham
+	status.TextXAlignment = Enum.TextXAlignment.Left
+	status.Parent = card
+
+	local box = Instance.new("TextBox")
+	box.Size = UDim2.new(1, -16, 0, 29)
+	box.Position = UDim2.new(0, 8, 0, 42)
+	box.BackgroundColor3 = Color3.fromRGB(36, 40, 52)
+	box.Text = tostring(defaultInputText)
+	box.PlaceholderText = "ใส่ค่า (0 - 10000)"
+	box.TextColor3 = Color3.fromRGB(255, 255, 255)
+	box.TextSize = 13
+	box.Font = Enum.Font.GothamBold
+	box.ClearTextOnFocus = false
+	box.Parent = card
+
+	local boxCorner = Instance.new("UICorner")
+	boxCorner.CornerRadius = UDim.new(0, 7)
+	boxCorner.Parent = box
+
+	local toggleBtn = Instance.new("TextButton")
+	toggleBtn.Size = UDim2.new(0.64, -10, 0, 31)
+	toggleBtn.Position = UDim2.new(0, 8, 0, 77)
+	toggleBtn.BackgroundColor3 = accentColor
+	toggleBtn.Text = "เปิด"
+	toggleBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	toggleBtn.TextSize = 12
+	toggleBtn.Font = Enum.Font.GothamBold
+	toggleBtn.Parent = card
+
+	local tCorner = Instance.new("UICorner")
+	tCorner.CornerRadius = UDim.new(0, 7)
+	tCorner.Parent = toggleBtn
+
+	local resetBtn = Instance.new("TextButton")
+	resetBtn.Size = UDim2.new(0.36, -6, 0, 31)
+	resetBtn.Position = UDim2.new(0.64, 0, 0, 77)
+	resetBtn.BackgroundColor3 = Color3.fromRGB(50, 55, 70)
+	resetBtn.Text = "รีเซ็ต"
+	resetBtn.TextColor3 = Color3.fromRGB(235, 240, 255)
+	resetBtn.TextSize = 12
+	resetBtn.Font = Enum.Font.GothamBold
+	resetBtn.Parent = card
+
+	local rCorner = Instance.new("UICorner")
+	rCorner.CornerRadius = UDim.new(0, 7)
+	rCorner.Parent = resetBtn
+
+	box.FocusLost:Connect(function()
+		if onCommit then onCommit(box) end
+	end)
+	toggleBtn.MouseButton1Click:Connect(function()
+		if onToggle then onToggle(box) end
+	end)
+	resetBtn.MouseButton1Click:Connect(function()
+		if onReset then onReset(box) end
+	end)
+
+	return { box = box, status = status, toggleBtn = toggleBtn }
+end
+
+local function createSwitchCard(titleText, subtitleText, btnText, accentColor, onToggle)
+	local card = Instance.new("Frame")
+	card.Size = UDim2.new(1, 0, 0, 82)
+	card.BackgroundColor3 = Color3.fromRGB(27, 30, 39)
+	card.BorderSizePixel = 0
+	card.Parent = scrollFrame
+
+	local corner = Instance.new("UICorner")
+	corner.CornerRadius = UDim.new(0, 10)
+	corner.Parent = card
+
+	local stroke = Instance.new("UIStroke")
+	stroke.Color = Color3.fromRGB(52, 58, 76)
+	stroke.Thickness = 1
+	stroke.Parent = card
+
+	local header = Instance.new("TextLabel")
+	header.Size = UDim2.new(1, -16, 0, 20)
+	header.Position = UDim2.new(0, 8, 0, 6)
+	header.BackgroundTransparency = 1
+	header.Text = titleText
+	header.TextColor3 = Color3.fromRGB(235, 240, 255)
+	header.TextSize = 12
+	header.Font = Enum.Font.GothamBold
+	header.TextXAlignment = Enum.TextXAlignment.Left
+	header.Parent = card
+
+	local status = Instance.new("TextLabel")
+	status.Size = UDim2.new(1, -16, 0, 16)
+	status.Position = UDim2.new(0, 8, 0, 24)
+	status.BackgroundTransparency = 1
+	status.Text = subtitleText
+	status.TextColor3 = Color3.fromRGB(165, 175, 198)
+	status.TextSize = 10
+	status.Font = Enum.Font.Gotham
+	status.TextXAlignment = Enum.TextXAlignment.Left
+	status.Parent = card
+
+	local toggleBtn = Instance.new("TextButton")
+	toggleBtn.Size = UDim2.new(1, -16, 0, 31)
+	toggleBtn.Position = UDim2.new(0, 8, 0, 44)
+	toggleBtn.BackgroundColor3 = accentColor
+	toggleBtn.Text = btnText
+	toggleBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	toggleBtn.TextSize = 12
+	toggleBtn.Font = Enum.Font.GothamBold
+	toggleBtn.Parent = card
+
+	local tCorner = Instance.new("UICorner")
+	tCorner.CornerRadius = UDim.new(0, 7)
+	tCorner.Parent = toggleBtn
+
+	toggleBtn.MouseButton1Click:Connect(function()
+		if onToggle then onToggle() end
+	end)
+
+	return { status = status, toggleBtn = toggleBtn }
+end
+
+-- ==================== 6. สถานะระบบทั้งหมด ====================
+local speedEnabled, defaultSpeed, targetSpeed = false, 16, 100
+local jumpEnabled, useJumpPower, defaultJump, targetJump = false, true, 50, 120
+local flyEnabled, defaultFlySpeed, targetFlySpeed = false, 80, 150
+local infJumpEnabled = false
+local xrayEnabled = false
+local noclipEnabled = false
+local fpsEnabled = false
+local smoothEnabled = false
+
+local holdingJump = false
+local lastHopTime = 0
+local HOP_INTERVAL = 0.22
+local NORMAL_HOP_VELOCITY = 50
+
+local function sanitizeValue(text, fallback)
+	local n = tonumber(text)
+	if not n then return fallback end
+	return math.clamp(math.floor(n), 0, MAX_VALUE)
+end
+
+local function getHumanoid()
+	local char = player.Character
+	return char and char:FindFirstChildOfClass("Humanoid") or nil
+end
+
+local function getRoot()
+	local char = player.Character
+	return char and char:FindFirstChild("HumanoidRootPart") or nil
+end
+
+local speedUI, jumpUI, flyUI, infJumpUI, xrayUI, noclipUI, fpsUI, smoothUI
+local bodyVel, bodyGyro
+
+local function stopFlyPhysics()
+	if bodyVel then bodyVel:Destroy() bodyVel = nil end
+	if bodyGyro then bodyGyro:Destroy() bodyGyro = nil end
+	holdingUp = false
+	holdingDown = false
+	local hum = getHumanoid()
+	if hum then
+		hum.PlatformStand = false
+	end
+end
+
+local function startFlyPhysics()
+	local root = getRoot()
+	local hum = getHumanoid()
+	if not root or not hum then return end
+	stopFlyPhysics()
+
+	hum.PlatformStand = true
+
+	bodyVel = Instance.new("BodyVelocity")
+	bodyVel.MaxForce = Vector3.new(math.huge, math.huge, math.huge)
+	bodyVel.Velocity = Vector3.zero
+	bodyVel.Parent = root
+
+	bodyGyro = Instance.new("BodyGyro")
+	bodyGyro.MaxTorque = Vector3.new(math.huge, math.huge, math.huge)
+	bodyGyro.P = 1e4
+	bodyGyro.CFrame = root.CFrame
+	bodyGyro.Parent = root
+end
+
+local function applyJumpToHumanoid(hum, value)
+	if hum.UseJumpPower then
+		hum.JumpPower = value
+	else
+		hum.JumpHeight = value
+	end
+end
+
+local function readDefaultJump(hum)
+	useJumpPower = hum.UseJumpPower
+	return hum.UseJumpPower and hum.JumpPower or hum.JumpHeight
+end
+
+-- ----- X-Ray (มองทะลุกำแพง: Highlight ผู้เล่นอื่น + ปรับโปร่งใสสิ่งกีดขวางชั่วคราว) -----
+local xrayHighlights = {}
+local savedPartTrans = {}
+
+local function applyXrayToPlayer(plr)
+	if plr == player then return end
+	local char = plr.Character
+	if not char then return end
+	if xrayHighlights[plr] then
+		xrayHighlights[plr]:Destroy()
+	end
+	local hl = Instance.new("Highlight")
+	hl.Name = "HubXrayHighlight"
+	hl.FillColor = Color3.fromRGB(255, 85, 85)
+	hl.OutlineColor = Color3.fromRGB(255, 225, 90)
+	hl.FillTransparency = 0.45
+	hl.OutlineTransparency = 0
+	hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+	hl.Adornee = char
+	hl.Parent = screenGui
+	xrayHighlights[plr] = hl
+end
+
+local function enableMapXray()
+	for _, obj in ipairs(workspace:GetDescendants()) do
+		if obj:IsA("BasePart") and not obj:IsDescendantOf(player.Character or workspace) then
+			local isCharPart = false
+			for _, plr in ipairs(Players:GetPlayers()) do
+				if plr.Character and obj:IsDescendantOf(plr.Character) then
+					isCharPart = true
+					break
+				end
+			end
+			if not isCharPart and obj.Transparency < 0.7 then
+				savedPartTrans[obj] = obj.LocalTransparencyModifier
+				obj.LocalTransparencyModifier = 0.65
+			end
+		end
+	end
+end
+
+local function disableMapXray()
+	for part, prev in pairs(savedPartTrans) do
+		if part and part.Parent then
+			part.LocalTransparencyModifier = prev
+		end
+	end
+	table.clear(savedPartTrans)
+end
+
+local function refreshXrayUI()
+	for plr, hl in pairs(xrayHighlights) do
+		if hl then hl:Destroy() end
+		xrayHighlights[plr] = nil
+	end
+	if xrayEnabled then
+		for _, plr in ipairs(Players:GetPlayers()) do
+			applyXrayToPlayer(plr)
+		end
+		enableMapXray()
+		xrayUI.toggleBtn.Text = "ปิด X-Ray"
+		xrayUI.toggleBtn.BackgroundColor3 = Color3.fromRGB(215, 72, 85)
+		xrayUI.status.Text = "สถานะ: เปิด | มองทะลุกำแพงและเห็นผู้เล่น"
+	else
+		disableMapXray()
+		xrayUI.toggleBtn.Text = "เปิด X-Ray"
+		xrayUI.toggleBtn.BackgroundColor3 = Color3.fromRGB(220, 88, 120)
+		xrayUI.status.Text = "สถานะ: ปิด"
+	end
+end
+
+Players.PlayerAdded:Connect(function(plr)
+	plr.CharacterAdded:Connect(function()
+		if xrayEnabled then
+			task.wait(0.25)
+			applyXrayToPlayer(plr)
+		end
+	end)
+end)
+
+for _, plr in ipairs(Players:GetPlayers()) do
+	if plr ~= player then
+		plr.CharacterAdded:Connect(function()
+			if xrayEnabled then
+				task.wait(0.25)
+				applyXrayToPlayer(plr)
+			end
+		end)
+	end
+end
+
+-- ----- Noclip (เดินทะลุกำแพง) -----
+local savedCollide = {}
+
+local function restoreCharacterCollision()
+	for part, collide in pairs(savedCollide) do
+		if part and part.Parent then
+			part.CanCollide = collide
+		end
+	end
+	table.clear(savedCollide)
+end
+
+local function refreshNoclipUI()
+	if noclipEnabled then
+		noclipUI.toggleBtn.Text = "ปิดเดินทะลุกำแพง"
+		noclipUI.toggleBtn.BackgroundColor3 = Color3.fromRGB(215, 72, 85)
+		noclipUI.status.Text = "สถานะ: เปิด | เดินทะลุกำแพงได้"
+	else
+		restoreCharacterCollision()
+		noclipUI.toggleBtn.Text = "เปิดเดินทะลุกำแพง"
+		noclipUI.toggleBtn.BackgroundColor3 = Color3.fromRGB(92, 165, 225)
+		noclipUI.status.Text = "สถานะ: ปิด"
+	end
+end
+
+RunService.Stepped:Connect(function()
+	if not noclipEnabled then return end
+	local char = player.Character
+	if not char then return end
+	for _, part in ipairs(char:GetDescendants()) do
+		if part:IsA("BasePart") and part.CanCollide then
+			if savedCollide[part] == nil then
+				savedCollide[part] = true
+			end
+			part.CanCollide = false
+		end
+	end
+end)
+
+-- ----- Smooth / Potato Mode (ปรับภาพให้ราบเรียบ ลดภาระเครื่อง) -----
+local savedLighting = nil
+local savedEffects = {}
+local savedPartsSmooth = {}
+
+local function enableSmoothMode()
+	if not savedLighting then
+		savedLighting = {
+			GlobalShadows = Lighting.GlobalShadows,
+			EnvironmentSpecularScale = Lighting.EnvironmentSpecularScale,
+			EnvironmentDiffuseScale = Lighting.EnvironmentDiffuseScale,
+			QualityLevel = settings().Rendering.QualityLevel,
+		}
+	end
+	Lighting.GlobalShadows = false
+	Lighting.EnvironmentSpecularScale = 0
+	Lighting.EnvironmentDiffuseScale = 0
+	pcall(function()
+		settings().Rendering.QualityLevel = Enum.QualityLevel.Level01
+	end)
+
+	for _, eff in ipairs(Lighting:GetChildren()) do
+		if eff:IsA("PostEffect") or eff:IsA("Atmosphere") then
+			if savedEffects[eff] == nil then
+				savedEffects[eff] = eff.Enabled
+			end
+			eff.Enabled = false
+		end
+	end
+
+	for _, obj in ipairs(workspace:GetDescendants()) do
+		if obj:IsA("BasePart") then
+			if savedPartsSmooth[obj] == nil then
+				savedPartsSmooth[obj] = {
+					Material = obj.Material,
+					CastShadow = obj.CastShadow,
+				}
+			end
+			obj.CastShadow = false
+			if obj.Material ~= Enum.Material.ForceField and obj.Material ~= Enum.Material.Neon then
+				obj.Material = Enum.Material.SmoothPlastic
+			end
+		elseif obj:IsA("ParticleEmitter") or obj:IsA("Trail") or obj:IsA("Beam") then
+			if savedEffects[obj] == nil then
+				savedEffects[obj] = obj.Enabled
+			end
+			obj.Enabled = false
+		end
+	end
+end
+
+local function disableSmoothMode()
+	if savedLighting then
+		Lighting.GlobalShadows = savedLighting.GlobalShadows
+		Lighting.EnvironmentSpecularScale = savedLighting.EnvironmentSpecularScale
+		Lighting.EnvironmentDiffuseScale = savedLighting.EnvironmentDiffuseScale
+		pcall(function()
+			settings().Rendering.QualityLevel = savedLighting.QualityLevel
+		end)
+	end
+	for eff, prev in pairs(savedEffects) do
+		if eff and eff.Parent then
+			pcall(function() eff.Enabled = prev end)
+		end
+	end
+	table.clear(savedEffects)
+
+	for part, data in pairs(savedPartsSmooth) do
+		if part and part.Parent then
+			part.Material = data.Material
+			part.CastShadow = data.CastShadow
+		end
+	end
+	table.clear(savedPartsSmooth)
+end
+
+local function refreshSmoothUI()
+	if smoothEnabled then
+		enableSmoothMode()
+		smoothUI.toggleBtn.Text = "ปิดภาพราบเรียบ"
+		smoothUI.toggleBtn.BackgroundColor3 = Color3.fromRGB(215, 72, 85)
+		smoothUI.status.Text = "สถานะ: เปิด | ลดเงา/วัสดุ/เอฟเฟกต์ให้ลื่นขึ้น"
+	else
+		disableSmoothMode()
+		smoothUI.toggleBtn.Text = "เปิดภาพราบเรียบ"
+		smoothUI.toggleBtn.BackgroundColor3 = Color3.fromRGB(115, 130, 155)
+		smoothUI.status.Text = "สถานะ: ปิด | ภาพตามค่าเดิม"
+	end
+end
+
+-- ----- FPS UI -----
+local function refreshFpsUI()
+	fpsFrame.Visible = fpsEnabled
+	if fpsEnabled then
+		fpsUI.toggleBtn.Text = "ปิดหน้าต่าง FPS"
+		fpsUI.toggleBtn.BackgroundColor3 = Color3.fromRGB(215, 72, 85)
+		fpsUI.status.Text = "สถานะ: เปิด | แสดงหน้าต่าง FPS (ลากย้ายได้)"
+	else
+		fpsUI.toggleBtn.Text = "เปิดหน้าต่าง FPS"
+		fpsUI.toggleBtn.BackgroundColor3 = Color3.fromRGB(52, 178, 122)
+		fpsUI.status.Text = "สถานะ: ปิด | ซ่อนหน้าต่าง FPS"
+	end
+end
+
+-- ----- Speed / Jump / Fly / InfJump -----
+local function refreshSpeedUI()
+	local hum = getHumanoid()
+	if hum then
+		hum.WalkSpeed = speedEnabled and targetSpeed or defaultSpeed
+	end
+	if speedEnabled then
+		speedUI.toggleBtn.Text = "ปิดวิ่งเร็ว"
+		speedUI.toggleBtn.BackgroundColor3 = Color3.fromRGB(215, 72, 85)
+		speedUI.status.Text = string.format("สถานะ: เปิด (%d) | เดิม: %d", targetSpeed, defaultSpeed)
+	else
+		speedUI.toggleBtn.Text = "เปิดวิ่งเร็ว"
+		speedUI.toggleBtn.BackgroundColor3 = Color3.fromRGB(58, 118, 245)
+		speedUI.status.Text = string.format("สถานะ: ปิด | เดิม: %d", defaultSpeed)
+	end
+end
+
+local function refreshJumpUI()
+	local hum = getHumanoid()
+	if hum then
+		local activeJump = (jumpEnabled and not infJumpEnabled) and targetJump or defaultJump
+		applyJumpToHumanoid(hum, activeJump)
+	end
+	local modeName = useJumpPower and "JumpPower" or "JumpHeight"
+	if jumpEnabled then
+		jumpUI.toggleBtn.Text = "ปิดกระโดดสูง"
+		jumpUI.toggleBtn.BackgroundColor3 = Color3.fromRGB(215, 72, 85)
+		if infJumpEnabled then
+			jumpUI.status.Text = string.format("พักชั่วคราว (Infinity เปิด) | %s เดิม: %d", modeName, math.floor(defaultJump))
+		else
+			jumpUI.status.Text = string.format("สถานะ: เปิด (%d) | %s เดิม: %d", targetJump, modeName, math.floor(defaultJump))
+		end
+	else
+		jumpUI.toggleBtn.Text = "เปิดกระโดดสูง"
+		jumpUI.toggleBtn.BackgroundColor3 = Color3.fromRGB(46, 168, 118)
+		jumpUI.status.Text = string.format("สถานะ: ปิด | %s เดิม: %d", modeName, math.floor(defaultJump))
+	end
+end
+
+local function refreshFlyUI()
+	mobileFlyPad.Visible = flyEnabled
+	if flyEnabled then
+		startFlyPhysics()
+		flyUI.toggleBtn.Text = "ปิดบิน"
+		flyUI.toggleBtn.BackgroundColor3 = Color3.fromRGB(215, 72, 85)
+		flyUI.status.Text = string.format("สถานะ: เปิด (%d) | ใช้จอย + UP/DOWN", targetFlySpeed)
+	else
+		stopFlyPhysics()
+		flyUI.toggleBtn.Text = "เปิดบิน"
+		flyUI.toggleBtn.BackgroundColor3 = Color3.fromRGB(145, 92, 245)
+		flyUI.status.Text = string.format("สถานะ: ปิด | ค่าเริ่มต้น: %d", defaultFlySpeed)
+	end
+end
+
+local function refreshInfJumpUI()
+	refreshJumpUI()
+	if infJumpEnabled then
+		infJumpUI.toggleBtn.Text = "ปิดกระโดด Infinity"
+		infJumpUI.toggleBtn.BackgroundColor3 = Color3.fromRGB(215, 72, 85)
+		infJumpUI.status.Text = "สถานะ: เปิด | ความสูงปกติ + กดค้างได้"
+	else
+		holdingJump = false
+		infJumpUI.toggleBtn.Text = "เปิดกระโดด Infinity"
+		infJumpUI.toggleBtn.BackgroundColor3 = Color3.fromRGB(235, 148, 45)
+		infJumpUI.status.Text = "สถานะ: ปิด | กระโดดได้ตามปกติ"
+	end
+end
+
+-- สร้างการ์ดทั้งหมด
+speedUI = createControlCard(
+	"วิ่งเร็ว (WalkSpeed สูงสุด 10000)",
+	targetSpeed,
+	Color3.fromRGB(58, 118, 245),
+	function(box)
+		targetSpeed = sanitizeValue(box.Text, targetSpeed)
+		box.Text = tostring(targetSpeed)
+		speedEnabled = not speedEnabled
+		refreshSpeedUI()
+	end,
+	function(box)
+		speedEnabled = false
+		targetSpeed = defaultSpeed
+		box.Text = tostring(defaultSpeed)
+		refreshSpeedUI()
+	end,
+	function(box)
+		targetSpeed = sanitizeValue(box.Text, targetSpeed)
+		box.Text = tostring(targetSpeed)
+		if speedEnabled then refreshSpeedUI() end
+	end
+)
+
+jumpUI = createControlCard(
+	"กระโดดสูง (Jump สูงสุด 10000)",
+	targetJump,
+	Color3.fromRGB(46, 168, 118),
+	function(box)
+		targetJump = sanitizeValue(box.Text, targetJump)
+		box.Text = tostring(targetJump)
+		jumpEnabled = not jumpEnabled
+		refreshJumpUI()
+	end,
+	function(box)
+		jumpEnabled = false
+		targetJump = math.floor(defaultJump)
+		box.Text = tostring(math.floor(defaultJump))
+		refreshJumpUI()
+	end,
+	function(box)
+		targetJump = sanitizeValue(box.Text, targetJump)
+		box.Text = tostring(targetJump)
+		if jumpEnabled then refreshJumpUI() end
+	end
+)
+
+flyUI = createControlCard(
+	"บินมือถือ (Fly Speed สูงสุด 10000)",
+	targetFlySpeed,
+	Color3.fromRGB(145, 92, 245),
+	function(box)
+		targetFlySpeed = sanitizeValue(box.Text, targetFlySpeed)
+		box.Text = tostring(targetFlySpeed)
+		flyEnabled = not flyEnabled
+		refreshFlyUI()
+	end,
+	function(box)
+		flyEnabled = false
+		targetFlySpeed = defaultFlySpeed
+		box.Text = tostring(defaultFlySpeed)
+		refreshFlyUI()
+	end,
+	function(box)
+		targetFlySpeed = sanitizeValue(box.Text, targetFlySpeed)
+		box.Text = tostring(targetFlySpeed)
+		if flyEnabled then refreshFlyUI() end
+	end
+)
+
+infJumpUI = createSwitchCard(
+	"กระโดด Infinity (กดค้างได้ / สูงปกติ)",
+	"สถานะ: ปิด | ความสูงปกติ + กดค้างได้",
+	"เปิดกระโดด Infinity",
+	Color3.fromRGB(235, 148, 45),
+	function()
+		infJumpEnabled = not infJumpEnabled
+		refreshInfJumpUI()
+	end
+)
+
+xrayUI = createSwitchCard(
+	"X-Ray มองทะลุกำแพง",
+	"สถานะ: ปิด",
+	"เปิด X-Ray",
+	Color3.fromRGB(220, 88, 120),
+	function()
+		xrayEnabled = not xrayEnabled
+		refreshXrayUI()
+	end
+)
+
+noclipUI = createSwitchCard(
+	"เดินทะลุกำแพง (Noclip)",
+	"สถานะ: ปิด",
+	"เปิดเดินทะลุกำแพง",
+	Color3.fromRGB(92, 165, 225),
+	function()
+		noclipEnabled = not noclipEnabled
+		refreshNoclipUI()
+	end
+)
+
+fpsUI = createSwitchCard(
+	"แสดง FPS (หน้าต่างแยก)",
+	"สถานะ: ปิด | ซ่อนหน้าต่าง FPS",
+	"เปิดหน้าต่าง FPS",
+	Color3.fromRGB(52, 178, 122),
+	function()
+		fpsEnabled = not fpsEnabled
+		refreshFpsUI()
+	end
+)
+
+smoothUI = createSwitchCard(
+	"ภาพราบเรียบ (ลดภาระเครื่อง)",
+	"สถานะ: ปิด | ภาพตามค่าเดิม",
+	"เปิดภาพราบเรียบ",
+	Color3.fromRGB(115, 130, 155),
+	function()
+		smoothEnabled = not smoothEnabled
+		refreshSmoothUI()
+	end
+)
+
+-- ผูกปุ่มกระโดดบนมือถือ (TouchGui)
+local mobileJumpBound = false
+local function bindMobileJumpButton()
+	if mobileJumpBound then return end
+	local touchGui = playerGui:FindFirstChild("TouchGui")
+	local controlFrame = touchGui and touchGui:FindFirstChild("TouchControlFrame")
+	local jumpBtn = controlFrame and controlFrame:FindFirstChild("JumpButton")
+	if jumpBtn and jumpBtn:IsA("GuiButton") then
+		mobileJumpBound = true
+		jumpBtn.InputBegan:Connect(function(input)
+			if input.UserInputType == Enum.UserInputType.Touch then
+				holdingJump = true
+			end
+		end)
+		jumpBtn.InputEnded:Connect(function(input)
+			if input.UserInputType == Enum.UserInputType.Touch then
+				holdingJump = false
+			end
+		end)
+	end
+end
+
+task.spawn(function()
+	for _ = 1, 20 do
+		bindMobileJumpButton()
+		if mobileJumpBound then break end
+		task.wait(0.5)
+	end
+end)
+
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+	if gameProcessed then return end
+	if input.KeyCode == Enum.KeyCode.Space then
+		holdingJump = true
+	end
+end)
+
+UserInputService.InputEnded:Connect(function(input)
+	if input.KeyCode == Enum.KeyCode.Space then
+		holdingJump = false
+	end
+end)
+
+local function performNormalHop()
+	local hum = getHumanoid()
+	local root = getRoot()
+	if not hum or not root or hum.Health <= 0 or hum.PlatformStand then return end
+
+	local now = os.clock()
+	if now - lastHopTime < HOP_INTERVAL then return end
+	lastHopTime = now
+
+	applyJumpToHumanoid(hum, defaultJump)
+	local vel = root.AssemblyLinearVelocity
+	local hopVel = math.max(NORMAL_HOP_VELOCITY, defaultJump)
+	root.AssemblyLinearVelocity = Vector3.new(vel.X, hopVel, vel.Z)
+	hum:ChangeState(Enum.HumanoidStateType.Jumping)
+end
+
+UserInputService.JumpRequest:Connect(function()
+	if not infJumpEnabled or flyEnabled then return end
+	performNormalHop()
+end)
+
+-- นับ FPS + กดค้างกระโดด + ทิศทางบิน
+local frameCount = 0
+local fpsTimer = 0
+
+RunService.RenderStepped:Connect(function(dt)
+	if fpsEnabled then
+		frameCount += 1
+		fpsTimer += dt
+		if fpsTimer >= 0.35 then
+			local fps = math.round(frameCount / fpsTimer)
+			fpsLabel.Text = "FPS: " .. tostring(fps)
+			if fps >= 55 then
+				fpsLabel.TextColor3 = Color3.fromRGB(120, 245, 175)
+				fpsStroke.Color = Color3.fromRGB(70, 210, 140)
+			elseif fps >= 30 then
+				fpsLabel.TextColor3 = Color3.fromRGB(250, 215, 95)
+				fpsStroke.Color = Color3.fromRGB(235, 195, 70)
+			else
+				fpsLabel.TextColor3 = Color3.fromRGB(255, 105, 110)
+				fpsStroke.Color = Color3.fromRGB(220, 75, 85)
+			end
+			frameCount = 0
+			fpsTimer = 0
+		end
+	end
+
+	if infJumpEnabled and holdingJump and not flyEnabled then
+		performNormalHop()
+	end
+
+	if not flyEnabled then return end
+	local hum = getHumanoid()
+	local root = getRoot()
+	if not hum or not root or not bodyVel or not bodyGyro then return end
+
+	camera = workspace.CurrentCamera
+	local moveDir = hum.MoveDirection
+	local camCF = camera.CFrame
+
+	local forward = camCF.LookVector
+	local right = camCF.RightVector
+	local wishDir = Vector3.zero
+
+	if moveDir.Magnitude > 0.01 then
+		local flatForward = Vector3.new(forward.X, 0, forward.Z)
+		local flatRight = Vector3.new(right.X, 0, right.Z)
+		if flatForward.Magnitude > 0 then flatForward = flatForward.Unit end
+		if flatRight.Magnitude > 0 then flatRight = flatRight.Unit end
+
+		local forwardAmt = moveDir:Dot(flatForward)
+		local rightAmt = moveDir:Dot(flatRight)
+		wishDir += (forward * forwardAmt) + (right * rightAmt)
+	end
+
+	if holdingUp then
+		wishDir += Vector3.new(0, 1, 0)
+	end
+	if holdingDown then
+		wishDir -= Vector3.new(0, 1, 0)
+	end
+
+	if wishDir.Magnitude > 1 then
+		wishDir = wishDir.Unit
+	end
+
+	bodyVel.Velocity = wishDir * targetFlySpeed
+	bodyGyro.CFrame = CFrame.lookAt(root.Position, root.Position + forward)
+end)
+
+local function hookCharacter(char)
+	stopFlyPhysics()
+	restoreCharacterCollision()
+	holdingJump = false
+
+	local hum = char:WaitForChild("Humanoid", 10)
+	if not hum then return end
+	defaultSpeed = hum.WalkSpeed
+	defaultJump = readDefaultJump(hum)
+
+	hum:GetPropertyChangedSignal("WalkSpeed"):Connect(function()
+		if speedEnabled and hum.WalkSpeed ~= targetSpeed then
+			hum.WalkSpeed = targetSpeed
+		end
+	end)
+
+	local jumpProp = hum.UseJumpPower and "JumpPower" or "JumpHeight"
+	hum:GetPropertyChangedSignal(jumpProp):Connect(function()
+		if infJumpEnabled then return end
+		local cur = hum.UseJumpPower and hum.JumpPower or hum.JumpHeight
+		if jumpEnabled and cur ~= targetJump then
+			applyJumpToHumanoid(hum, targetJump)
+		end
+	end)
+
+	refreshSpeedUI()
+	refreshJumpUI()
+	refreshInfJumpUI()
+	if flyEnabled then
+		refreshFlyUI()
+	end
+	if xrayEnabled then
+		enableMapXray()
+	end
+end
+
+if player.Character then
+	task.spawn(hookCharacter, player.Character)
+end
+player.CharacterAdded:Connect(hookCharacter)
+
+-- ==================== 7. ระบบเปิด-ปิดหน้าต่างหลัก ====================
+local isOpen = true
+local tweenInfo = TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+
+local function setWindowOpen(openState)
+	isOpen = openState
+	if isOpen then
+		mainFrame.Visible = true
+		launcherBtn.Text = "HIDE UI"
+		launcherStroke.Color = Color3.fromRGB(95, 200, 145)
+		TweenService:Create(mainFrame, tweenInfo, { Size = OPEN_SIZE }):Play()
+	else
+		launcherBtn.Text = "OPEN UI"
+		launcherStroke.Color = Color3.fromRGB(80, 130, 255)
+		local tween = TweenService:Create(mainFrame, tweenInfo, { Size = CLOSED_SIZE })
+		tween:Play()
+		tween.Completed:Connect(function()
+			if not isOpen then
+				mainFrame.Visible = false
+			end
+		end)
+	end
+end
+
+closeBtn.MouseButton1Click:Connect(function()
+	setWindowOpen(false)
+end)
+
+makeDraggable(launcherBtn, launcherFrame, function()
+	setWindowOpen(not isOpen)
+end)
